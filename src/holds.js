@@ -19,6 +19,7 @@ function newBookingRef() {
   return ref;
 }
 
+// ------------------------- CREATE-HOLD Section ------------------------ //
 export async function createHold(db, body, now) {
   if (!body || typeof body !== 'object' || typeof body.slotId !== 'string') {
     throw new ApiError(400, 'INVALID_INPUT', 'slotId is required.');
@@ -38,7 +39,7 @@ export async function createHold(db, body, now) {
   if (daysBetween(istParts(now).date, slot.date) > MAX_DAYS_AHEAD) {
     throw new ApiError(422, 'TOO_FAR', 'Slots can be booked up to 14 days ahead.');
   }
-
+  
   const active = db.prepare(`SELECT COUNT(*) AS n FROM holds WHERE phone = ? AND status = 'active'`).get(phone).n;
   if (active >= MAX_ACTIVE_HOLDS) {
     throw new ApiError(409, 'HOLD_LIMIT', 'You already hold 2 slots. Confirm or release one first.');
@@ -56,6 +57,7 @@ export async function createHold(db, body, now) {
   return { holdId: id, slotId: slot.slotId, amountPaise, expiresAt: toIstIso(expiresAt) };
 }
 
+// ------------------------- CONFIRM-HOLD Section ------------------------ //
 export function confirmHold(db, holdId, now) {
   const hold = db.prepare('SELECT * FROM holds WHERE id = ?').get(holdId);
   if (!hold) throw new ApiError(404, 'NO_SUCH_HOLD', 'There is no such hold.');
@@ -68,6 +70,7 @@ export function confirmHold(db, holdId, now) {
   return { bookingRef: ref, slotId: hold.slot_id, amountPaise: hold.amount_paise };
 }
 
+// ------------------------- CREATE-HOLD Section ------------------------ //
 export function releaseHold(db, holdId) {
   const hold = db.prepare('SELECT * FROM holds WHERE id = ?').get(holdId);
   if (!hold) throw new ApiError(404, 'NO_SUCH_HOLD', 'There is no such hold.');
