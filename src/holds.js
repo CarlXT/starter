@@ -39,26 +39,41 @@ export async function createHold(db, body, now) {
   if (daysBetween(istParts(now).date, slot.date) > MAX_DAYS_AHEAD) {
     throw new ApiError(422, 'TOO_FAR', 'Slots can be booked up to 14 days ahead.');
   }
-  
-  const active = db.prepare(`SELECT COUNT(*) AS n FROM holds WHERE phone = ? AND status = 'active'`).get(phone).n;
-  if (active >= MAX_ACTIVE_HOLDS) {
-    throw new ApiError(409, 'HOLD_LIMIT', 'You already hold 2 slots. Confirm or release one first.');
-  }
-  const taken = db.prepare(`SELECT id FROM holds WHERE slot_id = ? AND status IN ('active', 'confirmed')`).get(slot.slotId);
-  if (taken) throw new ApiError(409, 'SLOT_TAKEN', 'Someone else is holding or has booked this slot.');
 
   const amountPaise = await priceFor(slot.pitch, slot.date, slot.hour);
   const id = randomUUID();
-  const expiresAt = now + HOLD_MS;  
-  db.prepare(
-    `UPDATE holds SET status = 'released'
-     WHERE status = 'active' AND expires_at <= ?`,
-  ).run(now);
-  db.exec('BEGIN IMMEDIATE')
-  db.prepare(
-    `INSERT INTO holds (id, slot_id, pitch_id, phone, name, amount_paise, status, created_at, expires_at)
-     VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?)`,
-  ).run(id, slot.slotId, slot.pitch.id, phone, name, amountPaise, now, expiresAt);
+  const expiresAt = now + HOLD_MS;
+
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    db.prepare(
+      `UPDATE holds SET status = 'released'
+       WHERE status = 'active' AND expires_at <= ?`,
+    ).run(now);
+
+    const active = db.prepare(
+      `SELECT COUNT(*) AS n FROM holds
+       WHERE phone = ? AND status = 'active' AND expires_at > ?`,
+    ).get(phone, now).n;
+    if (active >= MAX_ACTIVE_HOLDS) {
+      throw new ApiError(409, 'HOLD_LIMIT', 'You already hold 2 slots. Confirm or release one first.');
+    }
+
+    const taken = db.prepare(
+      `SELECT id FROM holds WHERE slot_id = ? AND status IN ('active', 'confirmed')`,
+    ).get(slot.slotId);
+    if (taken) throw new ApiError(409, 'SLOT_TAKEN', 'Someone else is holding or has booked this slot.');
+
+    db.prepare(
+      `INSERT INTO holds (id, slot_id, pitch_id, phone, name, amount_paise, status, created_at, expires_at)
+       VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?)`,
+    ).run(id, slot.slotId, slot.pitch.id, phone, name, amountPaise, now, expiresAt);
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
+
   return { holdId: id, slotId: slot.slotId, amountPaise, expiresAt: toIstIso(expiresAt) };
 }
 
