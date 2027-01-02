@@ -46,11 +46,6 @@ export async function createHold(db, body, now) {
 
   db.exec('BEGIN IMMEDIATE');
   try {
-    db.prepare(
-      `UPDATE holds SET status = 'released'
-       WHERE status = 'active' AND expires_at <= ?`,
-    ).run(now);
-
     const active = db.prepare(
       `SELECT COUNT(*) AS n FROM holds
        WHERE phone = ? AND status = 'active' AND expires_at > ?`,
@@ -60,8 +55,10 @@ export async function createHold(db, body, now) {
     }
 
     const taken = db.prepare(
-      `SELECT id FROM holds WHERE slot_id = ? AND status IN ('active', 'confirmed')`,
-    ).get(slot.slotId);
+      `SELECT id FROM holds
+       WHERE slot_id = ?
+         AND (status = 'confirmed' OR (status = 'active' AND expires_at > ?))`,
+    ).get(slot.slotId, now);
     if (taken) throw new ApiError(409, 'SLOT_TAKEN', 'Someone else is holding or has booked this slot.');
 
     db.prepare(
