@@ -49,7 +49,12 @@ export async function createHold(db, body, now) {
 
   const amountPaise = await priceFor(slot.pitch, slot.date, slot.hour);
   const id = randomUUID();
-  const expiresAt = now + HOLD_MS;
+  const expiresAt = now + HOLD_MS;  
+  db.prepare(
+    `UPDATE holds SET status = 'released'
+     WHERE status = 'active' AND expires_at <= ?`,
+  ).run(now);
+  db.exec('BEGIN IMMEDIATE')
   db.prepare(
     `INSERT INTO holds (id, slot_id, pitch_id, phone, name, amount_paise, status, created_at, expires_at)
      VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?)`,
@@ -59,15 +64,51 @@ export async function createHold(db, body, now) {
 
 // ------------------------- CONFIRM-HOLD Section ------------------------ //
 export function confirmHold(db, holdId, now) {
-  const hold = db.prepare('SELECT * FROM holds WHERE id = ?').get(holdId);
-  if (!hold) throw new ApiError(404, 'NO_SUCH_HOLD', 'There is no such hold.');
-  if (hold.status === 'released') throw new ApiError(409, 'HOLD_RELEASED', 'This hold was released.');
+  db.exec('BEGIN IMMEDIATE');
 
-  const ref = newBookingRef();
-  db.prepare(`UPDATE holds SET status = 'confirmed' WHERE id = ?`).run(holdId);
-  db.prepare('INSERT INTO bookings (ref, hold_id, slot_id, phone, amount_paise, created_at) VALUES (?, ?, ?, ?, ?, ?)')
-    .run(ref, hold.id, hold.slot_id, hold.phone, hold.amount_paise, now);
-  return { bookingRef: ref, slotId: hold.slot_id, amountPaise: hold.amount_paise };
+  try {
+    const hold = db.prepare('SELECT * FROM holds WHERE id = ?').get(holdId);
+
+    if (!hold) {
+      throw new ApiError(404, 'NO_SUCH_HOLD', 'There is no such hold.');
+    }
+    if (hold.status === 'released') {
+      throw new ApiError(409, 'HOLD_RELEASED', 'This hold was released.');
+    }
+
+    if (hold.status === 'confirmed') {
+      const booking = db.prepare('SELECT * FROM bookings WHERE hold_id = ?').get(holdId);
+      if (!booking) throw new Error(`Confirmed hold ${holdId} has no booking.`);
+
+      db.exec('COMMIT');
+      return {
+        bookingRef: booking.ref,
+        slotId: booking.slot_id,
+        amountPaise: booking.amount_paise,
+      };
+    }
+
+    if (now >= hold.expires_at) {
+      throw new ApiError(410, 'HOLD_EXPIRED', 'This hold has expired.');
+    }
+
+    const bookingRef = newBookingRef();
+    db.prepare(`UPDATE holds SET status = 'confirmed' WHERE id = ?`).run(holdId);
+    db.prepare(
+      `INSERT INTO bookings (ref, hold_id, slot_id, phone, amount_paise, created_at)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+    ).run(bookingRef, hold.id, hold.slot_id, hold.phone, hold.amount_paise, now);
+
+    db.exec('COMMIT');
+    return {
+      bookingRef,
+      slotId: hold.slot_id,
+      amountPaise: hold.amount_paise,
+    };
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
 }
 
 // ------------------------- CREATE-HOLD Section ------------------------ //
